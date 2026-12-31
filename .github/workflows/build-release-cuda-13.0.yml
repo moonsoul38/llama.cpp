@@ -1,0 +1,110 @@
+name: Build and Release CUDA 13.0 (Linux x64, sm_75)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: cuda13.0
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:13.0.3-devel-ubuntu24.04
+
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build libssl-dev jq python3-venv
+
+      - name: Build
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN' \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_TOOLS=ON \
+            -DLLAMA_BUILD_SERVER=ON \
+            -DGGML_RPC=ON \
+            -DLLAMA_CONNECT=ON \
+            -DGGML_BACKEND_DL=ON \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_CUDA=ON \
+            -DGGML_CUDA_NCCL=OFF \
+            -DGGML_CUDA_CCCL_VERSION=v3.4.3 \
+            -DCMAKE_CUDA_ARCHITECTURES=75-real
+          cmake --build build --config Release -j $(nproc)
+
+      - name: Verify build
+        run: |
+          ls -l build/bin
+          ./build/bin/llama-cli --version || true
+
+      - name: Package binaries
+        run: |
+          cp LICENSE build/bin/
+          mkdir -p out
+          tar -czvf out/llama-cuda13.0-x64-sm75.tar.gz \
+            --transform "s,^\.,llama-cuda13.0-x64-sm75," -C ./build/bin .
+
+      - name: Package CUDA runtime
+        run: |
+          mkdir -p cudart
+          cp -L /usr/local/cuda/lib64/libcudart.so.13 ./cudart/
+          cp -L /usr/local/cuda/lib64/libcublas.so.13 ./cudart/
+          cp -L /usr/local/cuda/lib64/libcublasLt.so.13 ./cudart/
+          tar -czvf out/cudart-llama-cuda13.0-x64-sm75.tar.gz \
+            --transform "s,^\.,cudart-llama-cuda13.0-x64-sm75," -C ./cudart .
+          ls -lh out
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: cuda13.0-x64-sm75
+          path: out/*.tar.gz
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: cuda13.0-x64-sm75
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          ls -lh dist
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "llama.cpp CUDA 13.0 (Linux x64, sm_75)" \
+              --notes "Prebuilt llama.cpp binaries for Linux x64 with CUDA 13.0, targeting Tesla T4 (sm_75). Built from commit ${{ github.sha }}."
+          fi
+          gh release upload "$TAG" dist/*.tar.gz --clobber
+          gh release edit "$TAG" --latest
