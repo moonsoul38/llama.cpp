@@ -70,8 +70,6 @@ jobs:
         run: |
           mkdir -p cudart
           cp -L /usr/local/cuda/lib64/libcudart.so.13 ./cudart/
-          cp -L /usr/local/cuda/lib64/libcublas.so.13 ./cudart/
-          cp -L /usr/local/cuda/lib64/libcublasLt.so.13 ./cudart/
           tar -czvf out/cudart-llama-cuda13.0-x64-sm75.tar.gz \
             --transform "s,^\.,cudart-llama-cuda13.0-x64-sm75," -C ./cudart .
           ls -lh out
@@ -101,10 +99,11 @@ jobs:
           TAG: ${{ env.RELEASE_TAG }}
         run: |
           ls -lh dist
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" \
+          REPO="${{ github.repository }}"
+          if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$REPO" \
               --title "llama.cpp CUDA 13.0 (Linux x64, sm_75)" \
               --notes "Prebuilt llama.cpp binaries for Linux x64 with CUDA 13.0, targeting Tesla T4 (sm_75). Built from commit ${{ github.sha }}."
           fi
-          gh release upload "$TAG" dist/*.tar.gz --clobber
-          gh release edit "$TAG" --latest
+          gh release upload "$TAG" -R "$REPO" dist/*.tar.gz --clobber
+          gh release edit "$TAG" -R "$REPO" --latest
